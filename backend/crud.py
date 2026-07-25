@@ -182,6 +182,9 @@ def get_monthly_summary(db: Session, year: int, month: int) -> schemas.MonthlySu
     
     budget_val = db_budget.budget if db_budget else 0.0
     remaining = budget_val - total_amount
+    
+    
+    
 
     return schemas.MonthlySummary(
         year=year,
