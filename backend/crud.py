@@ -97,27 +97,7 @@ def _category_breakdown(db: Session, base_query) -> List[schemas.CategoryTotal]:
     ]
 
 
-def get_monthly_summary(db: Session, year: int, month: int) -> schemas.MonthlySummary:
-    last_day = calendar.monthrange(year, month)[1]
-    start = date(year, month, 1)
-    end = date(year, month, last_day)
 
-    base_query = db.query(models.Expense).filter(
-        models.Expense.date >= start, models.Expense.date <= end
-    )
-
-    total_amount = base_query.with_entities(func.sum(models.Expense.amount)).scalar() or 0.0
-    expense_count = base_query.with_entities(func.count(models.Expense.id)).scalar() or 0
-    average = round(total_amount / expense_count, 2) if expense_count else 0.0
-
-    return schemas.MonthlySummary(
-        year=year,
-        month=month,
-        total_amount=round(total_amount, 2),
-        expense_count=expense_count,
-        average_per_expense=average,
-        category_breakdown=_category_breakdown(db, base_query),
-    )
 
 
 def get_category_summary(
@@ -142,7 +122,6 @@ def get_distinct_categories(db: Session) -> List[str]:
     return sorted({r[0] for r in rows})
 
 
-# 1. Add this new function to set/update a budget:
 def set_monthly_budget(db: Session, budget_in: schemas.BudgetCreate) -> models.MonthlyBudget:
     # Check if a budget already exists for this year/month
     db_budget = db.query(models.MonthlyBudget).filter(
@@ -160,7 +139,6 @@ def set_monthly_budget(db: Session, budget_in: schemas.BudgetCreate) -> models.M
     db.refresh(db_budget)
     return db_budget
 
-# 2. Replace your existing get_monthly_summary function with this:
 def get_monthly_summary(db: Session, year: int, month: int) -> schemas.MonthlySummary:
     last_day = calendar.monthrange(year, month)[1]
     start = date(year, month, 1)
@@ -182,9 +160,6 @@ def get_monthly_summary(db: Session, year: int, month: int) -> schemas.MonthlySu
     
     budget_val = db_budget.budget if db_budget else 0.0
     remaining = budget_val - total_amount
-    
-    
-    
 
     return schemas.MonthlySummary(
         year=year,

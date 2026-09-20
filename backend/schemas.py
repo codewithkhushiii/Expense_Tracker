@@ -38,32 +38,33 @@ class CategoryTotal(BaseModel):
     percentage: float
 
 
-class MonthlySummary(BaseModel):
-    year: int
-    month: int
-    total_amount: float
-    expense_count: int
-    average_per_expense: float
-    category_breakdown: List[CategoryTotal]
+
 
 
 class CategorySummary(BaseModel):
     total_amount: float
     categories: List[CategoryTotal]
     
-# Add this new schema for incoming budget requests
 class BudgetCreate(BaseModel):
     year: int
     month: int
     budget: float = Field(..., gt=0)
 
-# Replace your existing MonthlySummary schema with this updated one:
 class MonthlySummary(BaseModel):
     year: int
     month: int
     total_amount: float
     expense_count: int
     average_per_expense: float
-    budget: float               # NEW
-    remaining_budget: float     # NEW
+    budget: float
+    remaining_budget: float
     category_breakdown: List[CategoryTotal]
+
+
+class AgentChatRequest(BaseModel):
+    question: str = Field(..., min_length=1, max_length=2000)
+    thread_id: str = Field(default="api", min_length=1, max_length=100)
+
+
+class AgentChatResponse(BaseModel):
+    answer: str

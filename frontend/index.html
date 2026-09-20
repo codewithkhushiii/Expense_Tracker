@@ -19,6 +19,10 @@
     <!-- Phosphor Icons -->
     <script src="https://unpkg.com/@phosphor-icons/web"></script>
 
+    <!-- Markdown rendering and HTML sanitization for assistant responses -->
+    <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/dompurify@3.2.6/dist/purify.min.js"></script>
+
     <script>
         tailwind.config = {
             theme: {
@@ -87,6 +91,23 @@
             -moz-appearance: none;
             appearance: none;
         }
+
+        .assistant-markdown h1,
+        .assistant-markdown h2,
+        .assistant-markdown h3 { color: #ffffff; font-weight: 700; margin: 0.8rem 0 0.45rem; }
+        .assistant-markdown h1 { font-size: 1.15rem; }
+        .assistant-markdown h2 { font-size: 1.05rem; }
+        .assistant-markdown h3 { font-size: 0.95rem; }
+        .assistant-markdown p { margin: 0.45rem 0; }
+        .assistant-markdown ul,
+        .assistant-markdown ol { margin: 0.5rem 0; padding-left: 1.35rem; }
+        .assistant-markdown li { margin: 0.25rem 0; }
+        .assistant-markdown strong { color: #ffffff; }
+        .assistant-markdown code { background: rgba(255,255,255,0.1); border-radius: 0.35rem; padding: 0.1rem 0.3rem; }
+        .assistant-markdown pre { background: #0b1120; border: 1px solid rgba(255,255,255,0.08); border-radius: 0.75rem; overflow-x: auto; padding: 0.75rem; }
+        .assistant-markdown pre code { background: transparent; padding: 0; }
+        .assistant-markdown blockquote { border-left: 3px solid #7eb6e8; color: #cbd5e1; margin: 0.65rem 0; padding-left: 0.8rem; }
+        .assistant-markdown a { color: #a3e6cd; text-decoration: underline; }
     </style>
 </head>
 
@@ -147,7 +168,7 @@
                             <i class="ph ph-plus text-xl"></i>
                             <span class="text-xs font-medium">Add Exp</span>
                         </button>
-                        <button class="flex-1 bg-brand-cardDark/40 hover:bg-brand-cardDark/60 backdrop-blur-sm border border-white/10 rounded-2xl py-3 flex flex-col items-center justify-center gap-2 transition-all">
+                        <button id="analyze-button" class="flex-1 bg-brand-cardDark/40 hover:bg-brand-cardDark/60 backdrop-blur-sm border border-white/10 rounded-2xl py-3 flex flex-col items-center justify-center gap-2 transition-all">
                             <i class="ph ph-chart-line-up text-xl"></i>
                             <span class="text-xs font-medium">Analyze</span>
                         </button>
@@ -180,6 +201,40 @@
                 </div>
             </div>
         </div>
+
+        <!-- Database-grounded assistant -->
+        <section id="assistant-panel" class="bg-brand-cardDark rounded-[32px] p-6 md:p-8 shadow-glass border border-white/5 slide-up" style="animation-delay: 0.25s;">
+            <div class="flex items-start justify-between gap-4 mb-5">
+                <div>
+                    <p class="text-brand-primaryGradientStart text-xs font-semibold uppercase tracking-[0.18em]">Expense intelligence</p>
+                    <h3 class="text-xl font-semibold text-white mt-1">Ask about your spending</h3>
+                </div>
+                <i class="ph ph-sparkle text-2xl text-brand-primaryGradientStart" aria-hidden="true"></i>
+            </div>
+
+            <div id="assistant-messages" class="space-y-4 max-h-[420px] overflow-y-auto pr-2" aria-live="polite">
+                <div class="flex gap-3">
+                    <div class="w-8 h-8 rounded-full bg-brand-primaryGradientStart/20 text-brand-primaryGradientStart flex items-center justify-center flex-shrink-0">
+                        <i class="ph ph-robot" aria-hidden="true"></i>
+                    </div>
+                    <div class="assistant-markdown text-brand-textLight text-sm leading-6 max-w-3xl">
+                        <p>Ask me where your money is going. I will use the recorded expenses to find large, frequent, or rising categories.</p>
+                    </div>
+                </div>
+            </div>
+
+            <form id="assistant-form" class="mt-5 flex flex-col sm:flex-row gap-3">
+                <label for="assistant-question" class="sr-only">Ask about your spending</label>
+                <input id="assistant-question" type="text" maxlength="2000" required
+                    placeholder="Where am I wasting money this past week?"
+                    class="flex-1 bg-brand-cardLighter border border-white/10 rounded-2xl px-4 py-3 text-white outline-none focus:border-brand-primaryGradientStart placeholder:text-slate-500">
+                <button id="assistant-submit" type="submit" title="Send question"
+                    class="bg-brand-primaryGradientStart hover:bg-brand-primaryGradientEnd text-white font-semibold px-5 py-3 rounded-2xl transition-colors flex items-center justify-center gap-2 disabled:opacity-50 disabled:cursor-wait">
+                    <i class="ph ph-paper-plane-right" aria-hidden="true"></i>
+                    <span>Ask</span>
+                </button>
+            </form>
+        </section>
 
         <!-- Two Column Layout for Form and List -->
         <div class="grid grid-cols-1 lg:grid-cols-12 gap-8 pb-10">
@@ -309,8 +364,9 @@
         };
 
         // State
-        let expenses = JSON.parse(localStorage.getItem('nexora_expenses')) || [];
+        let expenses = [];
         let categoryChartInstance = null;
+        const API_BASE = 'http://127.0.0.1:8000';
 
         // DOM Elements
         const form = document.getElementById('expense-form');
@@ -344,11 +400,17 @@
             confirmModal.classList.add('hidden');
         }
 
-        function confirmClearAll() {
-            expenses = [];
-            updateDashboard();
-            closeClearModal();
-            showToast('All records cleared successfully', 'error');
+        async function confirmClearAll() {
+            try {
+                for (let exp of expenses) {
+                    await fetch(`${API_BASE}/expenses/${exp.id}`, { method: 'DELETE' });
+                }
+                closeClearModal();
+                showToast('All records cleared successfully', 'error');
+                fetchExpenses();
+            } catch (err) {
+                showToast('Failed to clear some records', 'error');
+            }
         }
 
         // Toast System
@@ -516,7 +578,7 @@
                             <i class="ph-bold ${iconClass} text-xl"></i>
                         </div>
                         <div>
-                            <h4 class="font-semibold text-white capitalize text-sm mb-0.5">${expense.description}</h4>
+                            <h4 class="font-semibold text-white capitalize text-sm mb-0.5">${expense.title}</h4>
                             <div class="flex items-center gap-2 text-xs font-medium">
                                 <span style="color: ${hexColor}">${expense.category}</span>
                                 <span class="text-brand-textLight px-1">•</span>
@@ -542,20 +604,143 @@
             // Handle specific logic for highest category text sizing
             highestCategoryEl.textContent = maxCategory.name !== 'N/A' ? maxCategory.name : '';
             
-            // Save and Render Chart
-            localStorage.setItem('nexora_expenses', JSON.stringify(expenses));
+            // Render Chart
             renderChart(categoryTotals, total);
         }
 
         // Delete Function
-        window.deleteExpense = function(id) {
-            expenses = expenses.filter(exp => exp.id !== id);
-            updateDashboard();
-            showToast('Transaction deleted', 'info');
+        window.deleteExpense = async function(id) {
+            try {
+                const response = await fetch(`${API_BASE}/expenses/${id}`, { method: 'DELETE' });
+                if (response.ok) {
+                    showToast('Transaction deleted', 'info');
+                    fetchExpenses();
+                } else {
+                    showToast('Failed to delete', 'error');
+                }
+            } catch (err) {
+                showToast('Network error', 'error');
+            }
         };
 
+        // Fetch Expenses
+        async function fetchExpenses() {
+            try {
+                const response = await fetch(`${API_BASE}/expenses/`);
+                if (response.ok) {
+                    expenses = await response.json();
+                    updateDashboard();
+                }
+            } catch (err) {
+                showToast('Failed to load expenses', 'error');
+            }
+        }
+
+        const assistantPanel = document.getElementById('assistant-panel');
+        const assistantForm = document.getElementById('assistant-form');
+        const assistantQuestion = document.getElementById('assistant-question');
+        const assistantMessages = document.getElementById('assistant-messages');
+        const assistantSubmit = document.getElementById('assistant-submit');
+
+        function appendAssistantMessage(content, role) {
+            const message = document.createElement('div');
+            message.className = 'flex gap-3';
+            const icon = role === 'user' ? 'ph-user' : 'ph-robot';
+            const bubbleClass = role === 'user'
+                ? 'bg-brand-primaryGradientEnd/30 text-white'
+                : 'text-brand-textLight';
+            const renderedContent = role === 'user'
+                ? document.createTextNode(content)
+                : null;
+
+            message.innerHTML = `
+                <div class="w-8 h-8 rounded-full ${role === 'user' ? 'bg-white/10 text-white' : 'bg-brand-primaryGradientStart/20 text-brand-primaryGradientStart'} flex items-center justify-center flex-shrink-0">
+                    <i class="ph ${icon}" aria-hidden="true"></i>
+                </div>
+                <div class="assistant-markdown ${bubbleClass} text-sm leading-6 max-w-3xl rounded-2xl ${role === 'user' ? 'px-4 py-2' : ''}"></div>
+            `;
+            const body = message.querySelector('.assistant-markdown');
+            if (role === 'user') {
+                body.appendChild(renderedContent);
+            } else {
+                body.innerHTML = DOMPurify.sanitize(marked.parse(content));
+            }
+            assistantMessages.appendChild(message);
+            assistantMessages.scrollTop = assistantMessages.scrollHeight;
+            return message;
+        }
+
+        function renderAssistantMessage(message, content) {
+            const body = message.querySelector('.assistant-markdown');
+            body.innerHTML = DOMPurify.sanitize(marked.parse(content || 'Thinking...'));
+            assistantMessages.scrollTop = assistantMessages.scrollHeight;
+        }
+
+        async function askAssistant(question) {
+            appendAssistantMessage(question, 'user');
+            assistantSubmit.disabled = true;
+            assistantQuestion.disabled = true;
+            const assistantMessage = appendAssistantMessage('Thinking...', 'assistant');
+            let answer = '';
+
+            try {
+                const response = await fetch(`${API_BASE}/agent/chat/stream`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ question, thread_id: 'dashboard' })
+                });
+                if (!response.ok) {
+                    const data = await response.json();
+                    throw new Error(data.detail || 'Assistant unavailable');
+                }
+
+                const reader = response.body.getReader();
+                const decoder = new TextDecoder();
+                let buffer = '';
+                while (true) {
+                    const { value, done } = await reader.read();
+                    buffer += decoder.decode(value || new Uint8Array(), { stream: !done });
+                    const events = buffer.split('\n\n');
+                    buffer = events.pop();
+
+                    for (const event of events) {
+                        const line = event.split('\n').find(item => item.startsWith('data: '));
+                        if (!line) continue;
+                        const payload = JSON.parse(line.slice(6));
+                        if (payload.type === 'error') throw new Error(payload.message);
+                        if (payload.type === 'token') {
+                            answer += payload.content;
+                            renderAssistantMessage(assistantMessage, answer);
+                        }
+                    }
+                    if (done) break;
+                }
+                if (!answer) renderAssistantMessage(assistantMessage, 'No answer was returned.');
+            } catch (err) {
+                renderAssistantMessage(assistantMessage, `**Assistant unavailable.** ${err.message || 'Please try again.'}`);
+            } finally {
+                assistantSubmit.disabled = false;
+                assistantQuestion.disabled = false;
+                assistantQuestion.focus();
+            }
+        }
+
+        assistantForm.addEventListener('submit', function(event) {
+            event.preventDefault();
+            const question = assistantQuestion.value.trim();
+            if (!question) return;
+            assistantQuestion.value = '';
+            askAssistant(question);
+        });
+
+        document.getElementById('analyze-button').addEventListener('click', function() {
+            assistantPanel.scrollIntoView({ behavior: 'smooth', block: 'start' });
+            assistantQuestion.value = 'Where am I wasting money this past week?';
+            assistantQuestion.focus();
+        });
+
         // Form Submit Handler
-        form.addEventListener('submit', function(e) {
+        form.addEventListener('submit', async function(e) {
             e.preventDefault();
 
             const amount = parseFloat(amountInput.value);
@@ -563,19 +748,34 @@
             const description = descriptionInput.value;
             const date = dateInput.value;
 
-            const expense = { id: Date.now(), amount, category, description, date };
+            try {
+                const response = await fetch(`${API_BASE}/expenses/`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        title: description,
+                        amount: amount,
+                        category: category,
+                        date: date
+                    })
+                });
 
-            expenses.unshift(expense); 
-            updateDashboard();
-            showToast('Expense added successfully', 'success');
-
-            amountInput.value = '';
-            descriptionInput.value = '';
-            amountInput.focus(); 
+                if (response.ok) {
+                    showToast('Expense added successfully', 'success');
+                    amountInput.value = '';
+                    descriptionInput.value = '';
+                    amountInput.focus();
+                    fetchExpenses();
+                } else {
+                    showToast('Failed to add expense', 'error');
+                }
+            } catch (err) {
+                showToast('Network error', 'error');
+            }
         });
 
         // Initialize
-        updateDashboard();
+        fetchExpenses();
 
     </script>
 </body>

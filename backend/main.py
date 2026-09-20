@@ -1,14 +1,18 @@
 from datetime import date
 from typing import List, Optional
 
+import json
+
 from fastapi import FastAPI, Depends, HTTPException, Query, status
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 
 import models
 import schemas
 import crud
 from database import engine, get_db
+from agent import answer_question, stream_answer
 
 # Create all tables on startup (fine for SQLite / small projects;
 # use Alembic migrations for anything production-grade)
@@ -34,6 +38,40 @@ app.add_middleware(
 @app.get("/", tags=["Health"])
 def root():
     return {"status": "ok", "message": "Expense Tracker API is running"}
+
+
+@app.post("/agent/chat", response_model=schemas.AgentChatResponse, tags=["Agent"])
+def agent_chat(request: schemas.AgentChatRequest):
+    """Answer a question with read-only, database-grounded spending analysis."""
+    try:
+        return schemas.AgentChatResponse(
+            answer=answer_question(request.question, request.thread_id)
+        )
+    except RuntimeError as error:
+        raise HTTPException(status_code=503, detail=str(error)) from error
+    except Exception as error:
+        raise HTTPException(
+            status_code=502,
+            detail="The expense assistant could not complete the request.",
+        ) from error
+
+
+@app.post("/agent/chat/stream", tags=["Agent"])
+def agent_chat_stream(request: schemas.AgentChatRequest):
+    """Stream a database-grounded assistant answer as Server-Sent Events."""
+    def events():
+        for event in stream_answer(request.question, request.thread_id):
+            yield f"data: {json.dumps(event)}\n\n"
+
+    return StreamingResponse(
+        events(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
 
 
 # ---------------------------------------------------------------------------
