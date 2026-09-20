@@ -1,3 +1,4 @@
 backend/venv
 backend/expense.db
 backend/.env
+backend/__pycache__
