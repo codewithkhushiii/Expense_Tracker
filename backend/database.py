@@ -1,13 +1,15 @@
-from sqlalchemy import create_engine
-from sqlalchemy.ext.declarative import declarative_base
-from sqlalchemy.orm import sessionmaker
+from pathlib import Path
 
-# SQLite database file (change to Postgres/MySQL URL in production)
-SQLALCHEMY_DATABASE_URL = "sqlite:///./expenses.db"
+from sqlalchemy import create_engine
+from sqlalchemy.orm import declarative_base, sessionmaker
+
+# SQLite database file anchored to backend/ regardless of working directory
+DB_PATH = Path(__file__).resolve().parent / "expenses.db"
+SQLALCHEMY_DATABASE_URL = f"sqlite:///{DB_PATH.as_posix()}"
 
 engine = create_engine(
     SQLALCHEMY_DATABASE_URL,
-    connect_args={"check_same_thread": False}  # needed only for SQLite
+    connect_args={"check_same_thread": False},  # needed only for SQLite
 )
 
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)

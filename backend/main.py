@@ -1,11 +1,13 @@
 from datetime import date
-from typing import List, Optional
-
 import json
+import logging
+import os
+from typing import List, Optional
 
 from fastapi import FastAPI, Depends, HTTPException, Query, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
+from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 import models
@@ -14,9 +16,28 @@ import crud
 from database import engine, get_db
 from agent import answer_question, stream_answer
 
+logger = logging.getLogger(__name__)
+
 # Create all tables on startup (fine for SQLite / small projects;
 # use Alembic migrations for anything production-grade)
 models.Base.metadata.create_all(bind=engine)
+
+
+def _ensure_budget_unique_index() -> None:
+    """Backfill unique constraint index for existing SQLite databases."""
+    try:
+        with engine.begin() as conn:
+            conn.execute(
+                text(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS uq_monthly_budgets_year_month "
+                    "ON monthly_budgets (year, month)"
+                )
+            )
+    except Exception:
+        logger.exception("Could not ensure unique index on monthly_budgets")
+
+
+_ensure_budget_unique_index()
 
 app = FastAPI(
     title="Expense Tracker API",
@@ -24,15 +45,25 @@ app = FastAPI(
     version="1.0.0",
 )
 
-# Allow a frontend (React, etc.) running on a different origin to call this API.
-# Tighten allow_origins to your actual frontend URL(s) in production.
+# Allow a frontend running on a different origin to call this API.
+# Set ALLOWED_ORIGINS (comma-separated) in backend/.env to restrict in production.
+_raw_origins = os.getenv("ALLOWED_ORIGINS", "*").strip()
+_allowed_origins = [o.strip() for o in _raw_origins.split(",") if o.strip()] or ["*"]
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
+    allow_origins=_allowed_origins,
+    allow_credentials=_allowed_origins != ["*"],
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+def _validate_date_range(start_date: Optional[date], end_date: Optional[date]) -> None:
+    if start_date and end_date and start_date > end_date:
+        raise HTTPException(
+            status_code=400,
+            detail="start_date cannot be after end_date.",
+        )
 
 
 @app.get("/", tags=["Health"])
@@ -50,6 +81,7 @@ def agent_chat(request: schemas.AgentChatRequest):
     except RuntimeError as error:
         raise HTTPException(status_code=503, detail=str(error)) from error
     except Exception as error:
+        logger.exception("Agent chat request failed")
         raise HTTPException(
             status_code=502,
             detail="The expense assistant could not complete the request.",
@@ -91,14 +123,15 @@ def create_expense(expense: schemas.ExpenseCreate, db: Session = Depends(get_db)
 
 @app.get("/expenses/", response_model=List[schemas.ExpenseOut], tags=["Expenses"])
 def list_expenses(
-    skip: int = 0,
-    limit: int = Query(default=100, le=500),
+    skip: int = Query(default=0, ge=0),
+    limit: int = Query(default=100, ge=1, le=500),
     category: Optional[str] = Query(default=None, description="Filter by category"),
     start_date: Optional[date] = Query(default=None, description="Filter: expenses on/after this date"),
     end_date: Optional[date] = Query(default=None, description="Filter: expenses on/before this date"),
     db: Session = Depends(get_db),
 ):
     """List expenses, optionally filtered by category and/or date range."""
+    _validate_date_range(start_date, end_date)
     return crud.get_expenses(db, skip, limit, category, start_date, end_date)
 
 
@@ -149,6 +182,7 @@ def category_summary(
     db: Session = Depends(get_db),
 ):
     """Category-wise spending breakdown, optionally restricted to a date range."""
+    _validate_date_range(start_date, end_date)
     return crud.get_category_summary(db, start_date, end_date)
 
 
@@ -158,7 +192,20 @@ def list_categories(db: Session = Depends(get_db)):
     return crud.get_distinct_categories(db)
 
 
-@app.post("/budget/", tags=["Summary"])
+@app.get("/budget/", response_model=schemas.BudgetOut, tags=["Summary"])
+def get_budget(
+    year: int = Query(..., ge=2000, le=2100, examples=[2026]),
+    month: int = Query(..., ge=1, le=12, examples=[7]),
+    db: Session = Depends(get_db),
+):
+    """Get the saved budget for a specific month."""
+    db_budget = crud.get_monthly_budget(db, year, month)
+    if not db_budget:
+        raise HTTPException(status_code=404, detail="Budget not set for this month")
+    return db_budget
+
+
+@app.post("/budget/", response_model=schemas.BudgetOut, tags=["Summary"])
 def set_budget(budget: schemas.BudgetCreate, db: Session = Depends(get_db)):
     """Set or update the total budget for a specific month."""
     return crud.set_monthly_budget(db, budget)

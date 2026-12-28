@@ -1,7 +1,9 @@
 import json
+import logging
 import os
 from datetime import date, timedelta
 from functools import lru_cache
+from pathlib import Path
 
 from dotenv import load_dotenv
 from langchain.agents import create_agent
@@ -13,10 +15,12 @@ from sqlalchemy import func
 import models
 from database import SessionLocal
 
+logger = logging.getLogger(__name__)
 
-load_dotenv()
+load_dotenv(Path(__file__).resolve().parent / ".env")
 
-MODEL_NAME = "nvidia/nemotron-3-ultra-550b-a55b:free"
+DEFAULT_MODEL_NAME = "nvidia/nemotron-3.5-lightning:free"
+MODEL_NAME = os.getenv("OPENROUTER_MODEL", DEFAULT_MODEL_NAME)
 MAX_QUERY_LENGTH = 2000
 MAX_ANALYSIS_DAYS = 90
 
@@ -48,11 +52,11 @@ def analyze_expenses(days: int = 14) -> str:
         count = query.with_entities(func.count(models.Expense.id)).scalar() or 0
         category_rows = (
             query.with_entities(
-                models.Expense.category,
+                func.min(models.Expense.category).label("category"),
                 func.sum(models.Expense.amount).label("total"),
                 func.count(models.Expense.id).label("count"),
             )
-            .group_by(models.Expense.category)
+            .group_by(func.lower(models.Expense.category))
             .order_by(func.sum(models.Expense.amount).desc())
             .all()
         )
@@ -88,13 +92,50 @@ def analyze_expenses(days: int = 14) -> str:
 
     try:
         with SessionLocal() as db:
+            month_start = date(today.year, today.month, 1)
+            month_spent = (
+                db.query(func.sum(models.Expense.amount))
+                .filter(
+                    models.Expense.date >= month_start,
+                    models.Expense.date <= today,
+                )
+                .scalar()
+                or 0.0
+            )
+            current_budget = (
+                db.query(models.MonthlyBudget)
+                .filter(
+                    models.MonthlyBudget.year == today.year,
+                    models.MonthlyBudget.month == today.month,
+                )
+                .first()
+            )
+            budget_info = (
+                {
+                    "year": today.year,
+                    "month": today.month,
+                    "budget": round(float(current_budget.budget), 2),
+                    "month_to_date_spent": round(float(month_spent), 2),
+                    "remaining": round(float(current_budget.budget) - float(month_spent), 2),
+                }
+                if current_budget
+                else {
+                    "year": today.year,
+                    "month": today.month,
+                    "budget": None,
+                    "month_to_date_spent": round(float(month_spent), 2),
+                    "remaining": None,
+                }
+            )
             return json.dumps(
                 {
+                    "currency": "INR",
                     "period": {
                         "start": current_start.isoformat(),
                         "end": today.isoformat(),
                         "days": days,
                     },
+                    "current_month_budget": budget_info,
                     "current": period_summary(db, current_start, today),
                     "previous": {
                         "period": {
@@ -106,6 +147,7 @@ def analyze_expenses(days: int = 14) -> str:
                 }
             )
     except Exception:
+        logger.exception("Failed to analyze expenses")
         return json.dumps({"error": "Expense data is temporarily unavailable."})
 
 
@@ -115,10 +157,12 @@ def _build_model() -> ChatOpenAI:
         raise RuntimeError("Set OPENROUTER_API_KEY in backend/.env before starting the agent.")
 
     return ChatOpenAI(
-        model=MODEL_NAME,
+        model=os.getenv("OPENROUTER_MODEL", DEFAULT_MODEL_NAME),
         api_key=api_key,
         base_url="https://openrouter.ai/api/v1",
         temperature=0.2,
+        timeout=60,
+        max_retries=1,
         default_headers={
             "HTTP-Referer": os.getenv("OPENROUTER_SITE_URL", "http://localhost"),
             "X-Title": "Expense Tracker",
@@ -130,6 +174,8 @@ SYSTEM_PROMPT = """
 You are the Expense Tracker assistant. Be concise, clear, and lightly witty.
 
 Guardrails:
+- All monetary values in the database are in Indian Rupees (INR / ₹). Always format
+  amounts using ₹.
 - For any question about expenses, spending, waste, budgets, trends, or categories,
   you MUST call analyze_expenses before answering. Never answer those questions from
   general knowledge or memory.
@@ -147,6 +193,16 @@ Guardrails:
 
 When reporting money, use the database values and clearly label the date range.
 """
+
+
+def _friendly_error_message(error: Exception) -> str:
+    status_code = getattr(error, "status_code", None)
+    text = str(error).lower()
+    if status_code == 429 or "rate limit" in text or "429" in text:
+        return "The AI provider is temporarily rate-limited. Please retry in a moment."
+    if status_code == 404 or "not found" in text:
+        return "The configured AI model is currently unavailable. Update OPENROUTER_MODEL in backend/.env."
+    return "The expense assistant could not complete the request."
 
 
 @lru_cache(maxsize=1)
@@ -202,9 +258,11 @@ def stream_answer(question: str, thread_id: str = "api"):
                 yield {"type": "token", "content": text}
         yield {"type": "done"}
     except RuntimeError as error:
+        logger.warning("Agent configuration error: %s", error)
         yield {"type": "error", "message": str(error)}
-    except Exception:
-        yield {"type": "error", "message": "The expense assistant could not complete the request."}
+    except Exception as error:
+        logger.exception("Agent stream failed")
+        yield {"type": "error", "message": _friendly_error_message(error)}
 
 
 def run_cli() -> None:

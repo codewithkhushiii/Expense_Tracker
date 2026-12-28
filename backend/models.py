@@ -1,4 +1,4 @@
-from sqlalchemy import Column, Integer, String, Float, Date, DateTime
+from sqlalchemy import Column, Integer, String, Float, Date, DateTime, UniqueConstraint
 from sqlalchemy.sql import func
 
 from database import Base
@@ -15,8 +15,12 @@ class Expense(Base):
     notes = Column(String, nullable=True)
     created_at = Column(DateTime(timezone=True), server_default=func.now())
 
+
 class MonthlyBudget(Base):
     __tablename__ = "monthly_budgets"
+    __table_args__ = (
+        UniqueConstraint("year", "month", name="uq_monthly_budgets_year_month"),
+    )
 
     id = Column(Integer, primary_key=True, index=True)
     year = Column(Integer, nullable=False)
